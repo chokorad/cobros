@@ -257,7 +257,7 @@
 </section>
 
 <section class="vista" id="v-ajustes" hidden>
-  <p><small>Cobros v21</small></p>
+  <p><small>Cobros v22</small></p>
   <div class="caja">
     <h2>Hospitales</h2>
     <div id="lista-hosp"></div>
@@ -440,6 +440,7 @@
       <p id="factura-entrega-destino"></p>
       <label for="factura-adjuntos">ZIP del SAT o XML y PDF definitivos</label>
       <input id="factura-adjuntos" type="file" accept=".zip,.xml,.pdf" multiple>
+      <label><input id="factura-copia-correo" type="checkbox" checked> Enviarme una copia oculta</label>
       <button type="button" class="sec" id="factura-enviar" disabled>Enviar XML y PDF</button>
       <button type="button" class="sec" id="factura-liberar-envio" hidden>Habilitar reintento</button>
       <p id="factura-entrega-aviso" role="status"></p>
@@ -451,6 +452,6 @@
     </div>
   </form>
 </dialog>
-<script type="module" src="app.js?v=21"></script>
+<script type="module" src="app.js?v=22"></script>
 </body>
 </html>
