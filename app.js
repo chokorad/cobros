@@ -1,5 +1,5 @@
 import { nubeActiva } from './factura/envio.js?v=20';
-import { amountInCents, attachmentMessage, readAttachments } from './cfdi-entrega.js?v=22';
+import { amountInCents, attachmentMessage, readAttachments } from './cfdi-entrega.js?v=23';
 import { firebaseConfig, MODELO, CORREOS_PERMITIDOS, LADA_DEFAULT, RECAPTCHA_KEY } from './config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserPopupRedirectResolver,
@@ -1099,7 +1099,7 @@ $('#factura-enviar').onclick = async () => {
   let retry = false;
   status.textContent = 'Autorizando el envío con Gmail…';
   try {
-    const raw = attachmentMessage(f.correoEntrega, files, copia);
+    const raw = attachmentMessage(user.email, f.correoEntrega, files, copia);
     const token = await gmailAccess(user);
     await runTransaction(db, async tx => {
       const actual = (await tx.get(ref)).data();

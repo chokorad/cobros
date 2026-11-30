@@ -108,7 +108,11 @@ export async function readAttachments(selected) {
   if (UUID.test(pdfStem) && pdfStem.toUpperCase() !== uuid) {
     throw Error('El folio en el nombre del PDF no coincide con el XML.');
   }
-  return { uuid, rfc, total, xml: xml.bytes, pdf: pdf.bytes };
+  const conceptos = [...root.getElementsByTagNameNS(CFDI_NS, 'Concepto')];
+  const ultrasonido = conceptos.length > 0 && conceptos.every(concepto =>
+    /\bultrasonidos?\b/i.test(concepto.getAttribute('Descripcion') || '')
+  );
+  return { uuid, rfc, total, ultrasonido, xml: xml.bytes, pdf: pdf.bytes };
 }
 
 function base64(bytes) {
@@ -117,16 +121,27 @@ function base64(bytes) {
   return btoa(binary);
 }
 
-export function attachmentMessage(to, files, bcc = '') {
+export function attachmentMessage(from, to, files, bcc = '') {
   const email = /^[A-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
-  if (!email.test(to) || (bcc && !email.test(bcc))) {
+  if (!email.test(from) || !email.test(to) || (bcc && !email.test(bcc))) {
     throw Error('El correo de entrega guardado no es válido.');
   }
   const boundary = 'cobros-' + crypto.randomUUID();
-  const parts = ['To: ' + to, ...(bcc ? ['Bcc: ' + bcc] : []), 'Subject: CFDI ' + files.uuid, 'MIME-Version: 1.0',
+  const concepto = files.ultrasonido ? ' por los estudios de ultrasonido' : ' por los servicios prestados';
+  const mensaje = [
+    'Buen día,',
+    '',
+    'Les envío adjuntos el XML y el PDF de la factura' + concepto + '.',
+    '',
+    'Quedo atento a cualquier aclaración.',
+    '',
+    'Atentamente,',
+    'Dr. Mario Quintero'
+  ].join('\r\n');
+  const parts = ['From: Dr. Mario Quintero <' + from + '>', 'To: ' + to, ...(bcc ? ['Bcc: ' + bcc] : []), 'Subject: CFDI ' + files.uuid, 'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
     '--' + boundary, 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '',
-    base64(new TextEncoder().encode('Buen día. Adjunto el XML y el PDF de la factura. Saludos.'))];
+    base64(new TextEncoder().encode(mensaje)).match(/.{1,76}/g).join('\r\n')];
   for (const [extension, mime] of [['xml', 'application/xml'], ['pdf', 'application/pdf']]) {
     parts.push('--' + boundary, 'Content-Type: ' + mime,
       `Content-Disposition: attachment; filename="${files.uuid}.${extension}"`,
