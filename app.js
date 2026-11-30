@@ -66,6 +66,7 @@ let estudiosListos = false; // no tomar decisiones hasta que carguen los estudio
 const cobros = new Map(); // registros de cada cobro confirmado
 const facturas = new Map();
 const solicitudes = new Map();
+const solicitudesCanceladas = new Map();
 let errorSolicitudes = false;
 let desuscribir = [];
 
@@ -92,6 +93,7 @@ onAuthStateChanged(auth, user => {
   desuscribir.forEach(f => f());
   desuscribir = [];
   solicitudes.clear();
+  solicitudesCanceladas.clear();
   errorSolicitudes = false;
   if (!user) {
     uid = null;
@@ -118,6 +120,14 @@ onAuthStateChanged(auth, user => {
       renderPanel();
     })
   );
+  if (nubeActiva) desuscribir.push(onSnapshot(col('solicitudesCanceladas'), snapshot => {
+    solicitudesCanceladas.clear();
+    snapshot.forEach(item => solicitudesCanceladas.set(item.id, item.data()));
+    renderPanel();
+  }, () => {
+    errorSolicitudes = true;
+    renderPanel();
+  }));
   if (nubeActiva) desuscribir.push(onSnapshot(collection(db, 'solicitudesFactura'), snapshot => {
     solicitudes.clear();
     snapshot.forEach(d => { if (!d.data().facturaId) solicitudes.set(d.id, d.data()); });
@@ -760,7 +770,7 @@ $('#panel').onclick = e => {
     renderFacturas();
   }
   if (act === 'factura-solicitud') {
-    const solicitud = solicitudes.get(id);
+    const solicitud = solicitudesCanceladas.has(id) ? null : solicitudes.get(id);
     if (solicitud) abrirFactura(null, estudios.filter(x => !x.facturaId), null, () => false, { ...solicitud, id });
   }
   if (act === 'factura-editar') abrirFactura(facturas.get(id));
@@ -812,7 +822,7 @@ window.addEventListener('storage', (event) => {
 
 function renderFacturas() {
   const orden = { solicitada: 0, emitida: 1, enviada: 2 };
-  const canceladas = [...facturas.values()].filter(f => f.estado === 'cancelada');
+  const canceladas = [...facturas.values()].filter(f => f.estado === 'cancelada').concat([...solicitudesCanceladas.values()]);
   const lista = [...facturas.values()].filter(f => f.estado !== 'cancelada').sort((a, b) =>
     orden[a.estado] - orden[b.estado] || (b.solicitadaFecha || '').localeCompare(a.solicitadaFecha || ''));
   const disponibles = new Set(estudios.filter(e => !e.facturaId
@@ -858,7 +868,7 @@ function renderFacturas() {
       <small>Folio ${esc(folioPrueba)}${esc(montoPrueba)}${esc(pagoPrueba)} · Solo en este navegador</small></div>
       <button type="button" class="sec" data-act="factura-limpiar-prueba">Quitar prueba</button></header></article>`
     : '';
-  const bandeja = [...solicitudes].sort((a, b) => (b[1].creada?.seconds || 0) - (a[1].creada?.seconds || 0))
+  const bandeja = [...solicitudes].filter(([id]) => !solicitudesCanceladas.has(id)).sort((a, b) => (b[1].creada?.seconds || 0) - (a[1].creada?.seconds || 0))
     .map(([id, s]) => `<article class="grupo"><header><div><h3>${esc(s.nombre)}</h3>
       <small>${esc(id)} · ${s.montoCentavos / 100} MXN</small></div>
       <button type="button" class="sec" data-act="factura-solicitud" data-id="${esc(id)}">Revisar solicitud</button>
@@ -910,7 +920,7 @@ function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true,
   $('#factura-isr').value = f?.calculoExento?.tasa ?? datosReceptor?.tasaRetencion ?? '';
   actualizarCalculoFactura();
   $('#factura-estado').value = f?.estado || 'solicitada';
-  $('#factura-anular-solicitud').hidden = !puedeCancelarSolicitud(f);
+  $('#factura-anular-solicitud').hidden = !solicitud && !puedeCancelarSolicitud(f);
   $('#factura-folio').value = f?.folio || '';
   $('#factura-fechas').textContent = f ? [
     f.solicitadaFecha && 'Solicitud ' + fechaBonita(f.solicitadaFecha),
@@ -931,13 +941,30 @@ function puedeCancelarSolicitud(f) {
 }
 
 $('#factura-anular-solicitud').onclick = async () => {
-  const { f, uid: propietario } = edicionFactura;
-  if (!uid || uid !== propietario || !puedeCancelarSolicitud(f) || $('#factura-folio').value.trim()) return;
-  if (!confirm('¿Cancelar esta solicitud en Cobros? Sus estudios quedarán disponibles para otra factura. Úsalo solo si no timbraste el CFDI en el SAT.')) return;
+  const { f, solicitud, uid: propietario } = edicionFactura;
+  if (!uid || uid !== propietario || (!solicitud && !puedeCancelarSolicitud(f)) || $('#factura-folio').value.trim()) return;
+  const mensaje = solicitud ? '¿Cancelar esta solicitud del portal? Saldrá de la bandeja.'
+    : '¿Cancelar esta solicitud en Cobros? Sus estudios quedarán disponibles para otra factura.';
+  if (!confirm(mensaje + ' Úsalo solo si no timbraste el CFDI en el SAT.')) return;
   const controls = ['#factura-anular-solicitud', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-adjuntos', '#factura-enviar']
     .map(selector => [$(selector), $(selector).disabled]);
   for (const [control] of controls) control.disabled = true;
   try {
+    if (solicitud) {
+      const pendienteRef = doc(db, 'solicitudesFactura', solicitud.id);
+      const archivoRef = doc(col('solicitudesCanceladas'), solicitud.id);
+      await runTransaction(db, async tx => {
+        const [pendiente, archivo] = await Promise.all([tx.get(pendienteRef), tx.get(archivoRef)]);
+        if (!pendiente.exists() || pendiente.get('facturaId')) {
+          throw Error('La solicitud ya fue vinculada o dejó de estar disponible.');
+        }
+        if (!archivo.exists()) {
+          tx.set(archivoRef, { receptor: pendiente.get('nombre'), canceladaFecha: hoyISO() });
+        }
+      });
+      dlgFactura.close();
+      return;
+    }
     const ref = doc(col('facturas'), f.id);
     await runTransaction(db, async tx => {
       const actual = (await tx.get(ref)).data();
@@ -1282,7 +1309,10 @@ formFactura.onsubmit = async event => {
         throw Error('La ficha tiene un envío registrado. Vuelve a abrirla para consultar su estado.');
       }
       if (solicitudRef) {
-        const pendiente = await tx.get(solicitudRef);
+        const [pendiente, archivo] = await Promise.all([
+          tx.get(solicitudRef), tx.get(doc(col('solicitudesCanceladas'), solicitud.id))
+        ]);
+        if (archivo.exists()) throw Error('La solicitud ya fue cancelada en Cobros.');
         if (!pendiente.exists() || pendiente.get('facturaId')) throw Error('La solicitud ya fue vinculada.');
       }
       const docs = await Promise.all(refs.map(r => tx.get(r)));
