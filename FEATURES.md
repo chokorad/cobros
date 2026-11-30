@@ -33,3 +33,5 @@ Google sign-in reveals a clearly labeled fiscal profile opt-in.
 Google sign-in has an immediate activity indicator, a prompt during longer waits, and a fiscal profile lookup message.
 
 The patient portal shows a short privacy notice and an expandable full notice before data entry.
+
+From a saved invoice, attach the SAT ZIP or an individual XML and PDF, confirm the saved delivery address, and send through Gmail. Cobros checks the XML UUID, recipient RFC, and total before sending.

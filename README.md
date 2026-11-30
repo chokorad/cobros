@@ -109,3 +109,5 @@ After signing in, optionally check the box to remember fiscal data.
 In the pilot, the status beside the Google button shows sign-in and saved profile lookup progress.
 
 Use the pilot with fictional data until the patient portal privacy notice is configured.
+
+For invoice delivery, use Facturas → Ver factura, attach the SAT ZIP or select the XML and PDF, then confirm the recipient shown above Enviar XML y PDF.

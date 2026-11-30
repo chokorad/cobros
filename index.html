@@ -257,7 +257,7 @@
 </section>
 
 <section class="vista" id="v-ajustes" hidden>
-  <p><small>Cobros v20</small></p>
+  <p><small>Cobros v21</small></p>
   <div class="caja">
     <h2>Hospitales</h2>
     <div id="lista-hosp"></div>
@@ -435,6 +435,15 @@
       <button type="button" class="sec" id="factura-copiar">Copiar borrador</button>
       <a href="https://www.sat.gob.mx/gobmx/Paginas/SAT-07-009.html" target="_blank" rel="noopener noreferrer">Abrir facturación del SAT</a>
     </div>
+    <fieldset id="factura-entrega" hidden>
+      <legend>Enviar factura por correo</legend>
+      <p id="factura-entrega-destino"></p>
+      <label for="factura-adjuntos">ZIP del SAT o XML y PDF definitivos</label>
+      <input id="factura-adjuntos" type="file" accept=".zip,.xml,.pdf" multiple>
+      <button type="button" class="sec" id="factura-enviar" disabled>Enviar XML y PDF</button>
+      <button type="button" class="sec" id="factura-liberar-envio" hidden>Habilitar reintento</button>
+      <p id="factura-entrega-aviso" role="status"></p>
+    </fieldset>
     <div><small id="factura-fechas"></small></div>
     <div class="botones">
       <button type="button" class="sec" id="factura-cancelar">Volver</button>
@@ -442,6 +451,6 @@
     </div>
   </form>
 </dialog>
-<script type="module" src="app.js?v=20"></script>
+<script type="module" src="app.js?v=21"></script>
 </body>
 </html>

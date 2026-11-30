@@ -1,8 +1,9 @@
 import { nubeActiva } from './factura/envio.js?v=20';
+import { amountInCents, attachmentMessage, readAttachments } from './cfdi-entrega.js?v=21';
 import { firebaseConfig, MODELO, CORREOS_PERMITIDOS, LADA_DEFAULT, RECAPTCHA_KEY } from './config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserPopupRedirectResolver,
-  GoogleAuthProvider, signInWithPopup, signInWithRedirect, onAuthStateChanged, signOut }
+  GoogleAuthProvider, signInWithPopup, signInWithRedirect, reauthenticateWithPopup, onAuthStateChanged, signOut }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, writeBatch, runTransaction }
@@ -910,6 +911,7 @@ function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true,
     f.emitidaFecha && 'Emisión ' + fechaBonita(f.emitidaFecha),
     f.enviadaFecha && 'Envío ' + fechaBonita(f.enviadaFecha)
   ].filter(Boolean).join(' · ') : '';
+  resetEntregaFactura(f);
   $('#factura-estudios').innerHTML = incluidos.map(e => `<label class="factura-estudio">
     <input type="checkbox" name="estudioFactura" value="${esc(e.id)}" ${f || preseleccion(e) ? 'checked' : ''} ${f || (!hospitalId && !solicitud) ? 'disabled' : ''}>
     <span>${esc(e.paciente || '—')} · ${esc(e.estudio)}${e.fecha ? ' · ' + fechaBonita(e.fecha) : ''}</span><strong>${dinero(e.monto)}</strong>
@@ -984,6 +986,177 @@ $('#factura-copiar').onclick = async () => {
 $('#factura-cancelar').onclick = () => dlgFactura.close();
 dlgFactura.addEventListener('cancel', e => { if ($('#factura-guardar').disabled) e.preventDefault(); });
 
+let adjuntosEntrega = null;
+let correoAutorizado = null;
+
+function resetEntregaFactura(f) {
+  adjuntosEntrega = null;
+  $('#factura-entrega').hidden = !f;
+  $('#factura-adjuntos').value = '';
+  $('#factura-adjuntos').disabled = !f?.correoEntrega || f.estado === 'enviada' || !!f.entregaCorreo;
+  $('#factura-enviar').disabled = true;
+  $('#factura-liberar-envio').hidden = !f?.entregaCorreo || f.estado === 'enviada';
+  $('#factura-entrega-destino').textContent = f?.correoEntrega ? 'Destino: ' + f.correoEntrega : '';
+  $('#factura-entrega-aviso').textContent = f?.entregaCorreo?.mensajeId
+    ? 'Gmail confirmó el envío a ' + f.entregaCorreo.destino + '.'
+    : f?.estado === 'enviada' ? 'La ficha ya está marcada como enviada.'
+    : f?.entregaCorreo ? 'Envío sin confirmar. Revisa Enviados en Gmail. Si el correo salió, marca Enviada y guarda el folio.'
+    : !f?.correoEntrega ? 'Guarda el correo de entrega en la ficha antes de adjuntar los archivos.' : '';
+}
+
+function validarEntrega(f, files) {
+  const fiscal = f?.datosFiscales?.rfc || f?.solicitudWeb?.rfc || '';
+  if (!f?.correoEntrega || !f.estudioIds?.length || fiscal.toUpperCase() !== files.rfc) {
+    throw Error('El RFC del XML debe coincidir con el de la ficha, que debe tener correo y estudios vinculados.');
+  }
+  const neto = f.calculoExento?.neto ?? f.montoFactura;
+  const total = neto == null ? f.solicitudWeb?.montoCentavos : amountInCents(neto);
+  if (total !== files.total) throw Error('El total del XML no coincide con el importe guardado en Cobros.');
+  if (f.folio && f.folio.trim().toUpperCase() !== files.uuid) throw Error('El folio del XML no coincide con el de la ficha.');
+}
+
+$('#factura-adjuntos').onchange = async event => {
+  const current = edicionFactura;
+  const selected = event.currentTarget.files;
+  const version = {};
+  adjuntosEntrega = version;
+  $('#factura-enviar').disabled = true;
+  $('#factura-entrega-aviso').textContent = '';
+  if (!selected.length) return;
+  try {
+    const files = await readAttachments([...selected]);
+    validarEntrega(current.f, files);
+    if (edicionFactura !== current || adjuntosEntrega !== version) return;
+    adjuntosEntrega = files;
+    $('#factura-enviar').disabled = false;
+    $('#factura-entrega-aviso').textContent = 'XML y PDF listos. Folio: ' + files.uuid;
+  } catch (error) {
+    if (edicionFactura === current && adjuntosEntrega === version) {
+      $('#factura-entrega-aviso').textContent = error.message;
+    }
+  }
+};
+
+$('#factura-liberar-envio').onclick = async () => {
+  const { f, uid: propietario } = edicionFactura;
+  if (!f?.entregaCorreo || uid !== propietario) return;
+  if (Date.now() - (f.entregaCorreo.inicio?.toMillis() ?? 0) < 120000) {
+    $('#factura-entrega-aviso').textContent = 'Espera dos minutos desde el intento anterior y revisa Enviados.';
+    return;
+  }
+  if (!confirm('¿Ya comprobaste en Enviados de Gmail que el correo con este folio no salió?')) return;
+  const boton = $('#factura-liberar-envio');
+  boton.disabled = true;
+  try {
+    const ref = doc(col('facturas'), f.id);
+    await runTransaction(db, async tx => {
+      const actual = (await tx.get(ref)).data();
+      if (!actual || actual.estado === 'enviada' || actual.entregaCorreo?.mensajeId
+          || actual.entregaCorreo?.intento !== f.entregaCorreo.intento) {
+        throw Error('La ficha cambió. Vuelve a abrirla para revisar el estado.');
+      }
+      tx.update(ref, { entregaCorreo: null });
+    });
+    edicionFactura.f = { ...f, entregaCorreo: null };
+    resetEntregaFactura(edicionFactura.f);
+  } catch (error) {
+    $('#factura-entrega-aviso').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+};
+
+function gmailAccess(user) {
+  if (correoAutorizado?.uid === user.uid && correoAutorizado.until > Date.now()) {
+    return Promise.resolve(correoAutorizado.token);
+  }
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/gmail.send');
+  provider.setCustomParameters({ login_hint: user.email });
+  return reauthenticateWithPopup(user, provider).then(result => {
+    const token = GoogleAuthProvider.credentialFromResult(result)?.accessToken;
+    if (!token || result.user.uid !== user.uid) throw Error('Autoriza Gmail con tu cuenta de Cobros.');
+    correoAutorizado = { token, uid: user.uid, until: Date.now() + 10 * 60 * 1000 };
+    return token;
+  });
+}
+
+$('#factura-enviar').onclick = async () => {
+  const { f, uid: propietario } = edicionFactura;
+  const user = auth.currentUser;
+  const files = adjuntosEntrega;
+  if (!files?.uuid || !f || user?.uid !== propietario || uid !== propietario) return;
+  if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?')) return;
+  const ref = doc(col('facturas'), f.id);
+  const reservation = { intento: crypto.randomUUID(), destino: f.correoEntrega, uuid: files.uuid };
+  const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil'];
+  for (const selector of selectors) $(selector).disabled = true;
+  const status = $('#factura-entrega-aviso');
+  let reserved = false;
+  let retry = false;
+  status.textContent = 'Autorizando el envío con Gmail…';
+  try {
+    const raw = attachmentMessage(f.correoEntrega, files);
+    const token = await gmailAccess(user);
+    await runTransaction(db, async tx => {
+      const actual = (await tx.get(ref)).data();
+      if (!actual || actual.revision !== f.revision || actual.estado === 'enviada' || actual.entregaCorreo) {
+        throw Error('La factura cambió o ya tiene un envío registrado. Vuelve a abrirla.');
+      }
+      validarEntrega(actual, files);
+      tx.update(ref, { entregaCorreo: { ...reservation, inicio: serverTimestamp() } });
+    });
+    reserved = true;
+    status.textContent = 'Enviando el XML y el PDF…';
+    const result = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      signal: AbortSignal.timeout(60000),
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ raw })
+    });
+    if (!result.ok) {
+      if ([400, 401, 403, 404, 413, 429].includes(result.status)) {
+        if ([401, 403].includes(result.status)) correoAutorizado = null;
+        await runTransaction(db, async tx => {
+          if ((await tx.get(ref)).get('entregaCorreo.intento') === reservation.intento) {
+            tx.update(ref, { entregaCorreo: null });
+          }
+        });
+        reserved = false;
+        throw Error('Gmail rechazó el envío. Revisa el permiso de envío y vuelve a intentarlo.');
+      }
+      throw Error('Gmail no confirmó el envío.');
+    }
+    const { id: mensajeId } = await result.json();
+    if (!mensajeId) throw Error('Gmail no devolvió un identificador.');
+    await runTransaction(db, async tx => {
+      const actual = (await tx.get(ref)).data();
+      if (actual?.entregaCorreo?.intento !== reservation.intento) throw Error('El registro de envío cambió.');
+      const hoy = hoyISO();
+      tx.update(ref, {
+        estado: 'enviada', folio: files.uuid, revision: (actual.revision || 0) + 1,
+        emitidaFecha: actual.emitidaFecha || hoy, enviadaFecha: hoy,
+        entregaCorreo: { ...reservation, mensajeId, fecha: serverTimestamp() }
+      });
+    });
+    status.textContent = 'Gmail aceptó el correo. La factura quedó marcada como enviada.';
+    notifySendComplete(f, files.uuid);
+  } catch (error) {
+    status.textContent = reserved ? 'El envío quedó sin confirmar. Revisa Enviados en Gmail antes de reenviar.'
+      : error.code?.startsWith('auth/') ? 'No se completó la autorización de Gmail.' : error.message;
+    retry = !reserved;
+  } finally {
+    for (const selector of selectors.slice(2)) $(selector).disabled = false;
+    $('#factura-enviar').disabled = $('#factura-adjuntos').disabled = !retry;
+  }
+};
+
+function notifySendComplete(f, folio) {
+  $('#factura-estado').value = 'enviada';
+  $('#factura-folio').value = folio;
+  edicionFactura.f = { ...f, estado: 'enviada', folio, revision: (f.revision || 0) + 1 };
+}
+
 function datosPerfilFactura() {
   const datosFiscales = Object.fromEntries(camposFiscales.map(campo => {
     const valor = $('#factura-' + campo).value.trim();
@@ -1055,6 +1228,10 @@ formFactura.onsubmit = async event => {
       if (f && (!actual || actual.revision !== f.revision)) {
         throw Error('La factura cambió en otro dispositivo. Ciérrala y vuelve a abrirla.');
       }
+      if (actual?.entregaCorreo && (estado !== 'enviada'
+          || folio.toUpperCase() !== actual.entregaCorreo.uuid || correoEntrega !== actual.entregaCorreo.destino)) {
+        throw Error('La ficha tiene un envío registrado. Vuelve a abrirla para consultar su estado.');
+      }
       if (solicitudRef) {
         const pendiente = await tx.get(solicitudRef);
         if (!pendiente.exists() || pendiente.get('facturaId')) throw Error('La solicitud ya fue vinculada.');
@@ -1066,6 +1243,9 @@ formFactura.onsubmit = async event => {
       const hoy = hoyISO();
       const datos = {
         estado, solicitante, receptor, folio, correoEntrega,
+        ...(actual?.entregaCorreo && !actual.entregaCorreo.mensajeId ? {
+          entregaCorreo: { ...actual.entregaCorreo, confirmadoManual: true, fecha: serverTimestamp() }
+        } : {}),
         ...(esHospital ? {
           datosFiscales,
           calculoExento,
