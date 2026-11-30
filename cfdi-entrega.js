@@ -108,7 +108,11 @@ export async function readAttachments(selected) {
   if (UUID.test(pdfStem) && pdfStem.toUpperCase() !== uuid) {
     throw Error('El folio en el nombre del PDF no coincide con el XML.');
   }
-  return { uuid, rfc, total, xml: xml.bytes, pdf: pdf.bytes };
+  const conceptos = [...root.getElementsByTagNameNS(CFDI_NS, 'Concepto')];
+  const ultrasonido = conceptos.length > 0 && conceptos.every(concepto =>
+    /\bultrasonidos?\b/i.test(concepto.getAttribute('Descripcion') || '')
+  );
+  return { uuid, rfc, total, ultrasonido, xml: xml.bytes, pdf: pdf.bytes };
 }
 
 function base64(bytes) {
@@ -117,16 +121,62 @@ function base64(bytes) {
   return btoa(binary);
 }
 
-export function attachmentMessage(to, files, bcc = '') {
+export function describesNamedStudies(invoice, files) {
+  return invoice.tipo === 'hospital' && files.rfc === 'SSC780816HUA'
+    && invoice.correoEntrega?.trim().toLowerCase() === 'fesantacatalina@gmail.com';
+}
+
+const dateFormat = new Intl.DateTimeFormat('es-MX', { dateStyle: 'long', timeZone: 'UTC' });
+const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+
+function studyLine(study, includeName, ultrasonido) {
+  const rawType = clean(study.estudio);
+  const typeWithName = rawType.replace(/^u\.?s\.?\s+(?=\S)/i, 'Ultrasonido ');
+  const type = typeWithName || (ultrasonido ? 'Estudio de ultrasonido' : 'Estudio');
+  const date = clean(study.fecha);
+  let when = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const instant = new Date(date + 'T00:00:00Z');
+    if (!Number.isNaN(instant.getTime()) && instant.toISOString().slice(0, 10) === date) {
+      when = ' realizado el ' + dateFormat.format(instant);
+    }
+  }
+  const name = includeName ? clean(study.paciente) : '';
+  return (name ? name + ' — ' : '') + type + when + '.';
+}
+
+export function invoiceEmailBody(invoice, files, linkedStudies) {
+  const includeName = describesNamedStudies(invoice, files);
+  const lines = linkedStudies.filter(study => clean(study.estudio) || (includeName && clean(study.paciente)))
+    .map(study => studyLine(study, includeName, files.ultrasonido));
+  const greeting = invoice.tipo === 'hospital' ? 'Les envío' : 'Le envío';
+  const intro = greeting + ' adjuntos el XML y el PDF de la factura';
+  let details;
+  if (lines.length > 1) {
+    details = [intro + ' de honorarios médicos correspondiente a los siguientes estudios:', '',
+      ...lines.map(line => '- ' + line)];
+  } else if (lines.length === 1) {
+    details = [intro + ' correspondiente al siguiente estudio:', '', lines[0]];
+  } else {
+    details = [intro + (files.ultrasonido ? ' por los estudios de ultrasonido.' : ' por los servicios prestados.')];
+  }
+  return ['Buen día,', '', ...details, '', 'Quedo atento a cualquier aclaración.', '',
+    'Atentamente,', 'Dr. Mario Quintero'].join('\r\n');
+}
+
+export function attachmentMessage(from, to, files, bcc, invoice, linkedStudies) {
   const email = /^[A-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
-  if (!email.test(to) || (bcc && !email.test(bcc))) {
+  if (!email.test(from) || !email.test(to) || (bcc && !email.test(bcc))) {
     throw Error('El correo de entrega guardado no es válido.');
   }
   const boundary = 'cobros-' + crypto.randomUUID();
-  const parts = ['To: ' + to, ...(bcc ? ['Bcc: ' + bcc] : []), 'Subject: CFDI ' + files.uuid, 'MIME-Version: 1.0',
+  const mensaje = invoiceEmailBody(invoice, files, linkedStudies);
+  const asunto = invoice.tipo === 'hospital' ? 'Factura de honorarios médicos' : 'Factura de servicios médicos';
+  const asuntoMime = '=?UTF-8?B?' + base64(new TextEncoder().encode(asunto + ' ·')) + '?=';
+  const parts = ['From: Dr. Mario Quintero <' + from + '>', 'To: ' + to, ...(bcc ? ['Bcc: ' + bcc] : []), 'Subject: ' + asuntoMime + '\r\n CFDI ' + files.uuid, 'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
     '--' + boundary, 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '',
-    base64(new TextEncoder().encode('Buen día. Adjunto el XML y el PDF de la factura. Saludos.'))];
+    base64(new TextEncoder().encode(mensaje)).match(/.{1,76}/g).join('\r\n')];
   for (const [extension, mime] of [['xml', 'application/xml'], ['pdf', 'application/pdf']]) {
     parts.push('--' + boundary, 'Content-Type: ' + mime,
       `Content-Disposition: attachment; filename="${files.uuid}.${extension}"`,

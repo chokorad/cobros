@@ -1,5 +1,5 @@
 import { nubeActiva } from './factura/envio.js?v=20';
-import { amountInCents, attachmentMessage, readAttachments } from './cfdi-entrega.js?v=22';
+import { amountInCents, attachmentMessage, describesNamedStudies, readAttachments } from './cfdi-entrega.js?v=23';
 import { firebaseConfig, MODELO, CORREOS_PERMITIDOS, LADA_DEFAULT, RECAPTCHA_KEY } from './config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserPopupRedirectResolver,
@@ -1089,7 +1089,8 @@ $('#factura-enviar').onclick = async () => {
   if (!files?.uuid || !f || user?.uid !== propietario || uid !== propietario) return;
   const copia = $('#factura-copia-correo').checked ? user.email : '';
   const detalleCopia = copia ? '\nCopia oculta: ' + copia : '';
-  if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?' + detalleCopia)) return;
+  const detalleNombres = describesNamedStudies(f, files) ? '\nEl correo incluirá los nombres de los pacientes vinculados.' : '';
+  if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?' + detalleCopia + detalleNombres)) return;
   const ref = doc(col('facturas'), f.id);
   const reservation = { intento: crypto.randomUUID(), destino: f.correoEntrega, uuid: files.uuid, ...(copia ? { copia } : {}) };
   const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-copia-correo'];
@@ -1099,7 +1100,11 @@ $('#factura-enviar').onclick = async () => {
   let retry = false;
   status.textContent = 'Autorizando el envío con Gmail…';
   try {
-    const raw = attachmentMessage(f.correoEntrega, files, copia);
+    const linked = (f.estudioIds || []).map(id => estudios.find(study => study.id === id)).filter(Boolean);
+    if (describesNamedStudies(f, files) && linked.length !== f.estudioIds.length) {
+      throw Error('Espera a que Cobros cargue todos los estudios vinculados antes de enviar.');
+    }
+    const raw = attachmentMessage(user.email, f.correoEntrega, files, copia, f, linked);
     const token = await gmailAccess(user);
     await runTransaction(db, async tx => {
       const actual = (await tx.get(ref)).data();
