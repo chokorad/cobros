@@ -1,5 +1,5 @@
 import { nubeActiva } from './factura/envio.js?v=20';
-import { amountInCents, attachmentMessage, readAttachments } from './cfdi-entrega.js?v=21';
+import { amountInCents, attachmentMessage, readAttachments } from './cfdi-entrega.js?v=22';
 import { firebaseConfig, MODELO, CORREOS_PERMITIDOS, LADA_DEFAULT, RECAPTCHA_KEY } from './config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserPopupRedirectResolver,
@@ -993,6 +993,7 @@ function resetEntregaFactura(f) {
   adjuntosEntrega = null;
   $('#factura-entrega').hidden = !f;
   $('#factura-adjuntos').value = '';
+  $('#factura-copia-correo').checked = true;
   $('#factura-adjuntos').disabled = !f?.correoEntrega || f.estado === 'enviada' || !!f.entregaCorreo;
   $('#factura-enviar').disabled = true;
   $('#factura-liberar-envio').hidden = !f?.entregaCorreo || f.estado === 'enviada';
@@ -1029,7 +1030,7 @@ $('#factura-adjuntos').onchange = async event => {
     if (edicionFactura !== current || adjuntosEntrega !== version) return;
     adjuntosEntrega = files;
     $('#factura-enviar').disabled = false;
-    $('#factura-entrega-aviso').textContent = 'XML y PDF listos. Folio: ' + files.uuid;
+    $('#factura-entrega-aviso').textContent = 'Archivos listos. Pulsa Enviar XML y PDF para mandarlos. Folio: ' + files.uuid;
   } catch (error) {
     if (edicionFactura === current && adjuntosEntrega === version) {
       $('#factura-entrega-aviso').textContent = error.message;
@@ -1086,17 +1087,19 @@ $('#factura-enviar').onclick = async () => {
   const user = auth.currentUser;
   const files = adjuntosEntrega;
   if (!files?.uuid || !f || user?.uid !== propietario || uid !== propietario) return;
-  if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?')) return;
+  const copia = $('#factura-copia-correo').checked ? user.email : '';
+  const detalleCopia = copia ? '\nCopia oculta: ' + copia : '';
+  if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?' + detalleCopia)) return;
   const ref = doc(col('facturas'), f.id);
-  const reservation = { intento: crypto.randomUUID(), destino: f.correoEntrega, uuid: files.uuid };
-  const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil'];
+  const reservation = { intento: crypto.randomUUID(), destino: f.correoEntrega, uuid: files.uuid, ...(copia ? { copia } : {}) };
+  const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-copia-correo'];
   for (const selector of selectors) $(selector).disabled = true;
   const status = $('#factura-entrega-aviso');
   let reserved = false;
   let retry = false;
   status.textContent = 'Autorizando el envío con Gmail…';
   try {
-    const raw = attachmentMessage(f.correoEntrega, files);
+    const raw = attachmentMessage(f.correoEntrega, files, copia);
     const token = await gmailAccess(user);
     await runTransaction(db, async tx => {
       const actual = (await tx.get(ref)).data();

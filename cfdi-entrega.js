@@ -117,12 +117,13 @@ function base64(bytes) {
   return btoa(binary);
 }
 
-export function attachmentMessage(to, files) {
-  if (!/^[A-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(to)) {
+export function attachmentMessage(to, files, bcc = '') {
+  const email = /^[A-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
+  if (!email.test(to) || (bcc && !email.test(bcc))) {
     throw Error('El correo de entrega guardado no es válido.');
   }
   const boundary = 'cobros-' + crypto.randomUUID();
-  const parts = ['To: ' + to, 'Subject: CFDI ' + files.uuid, 'MIME-Version: 1.0',
+  const parts = ['To: ' + to, ...(bcc ? ['Bcc: ' + bcc] : []), 'Subject: CFDI ' + files.uuid, 'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
     '--' + boundary, 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '',
     base64(new TextEncoder().encode('Buen día. Adjunto el XML y el PDF de la factura. Saludos.'))];

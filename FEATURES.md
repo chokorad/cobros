@@ -34,4 +34,4 @@ Google sign-in has an immediate activity indicator, a prompt during longer waits
 
 The patient portal shows a short privacy notice and an expandable full notice before data entry.
 
-From a saved invoice, attach the SAT ZIP or an individual XML and PDF, confirm the saved delivery address, and send through Gmail. Cobros checks the XML UUID, recipient RFC, and total before sending.
+From a saved invoice, attach the SAT ZIP or an individual XML and PDF, confirm the saved delivery address, and send through Gmail. Cobros checks the XML UUID, recipient RFC, and total before sending. The sender can keep a blind copy at the account signed in to Cobros.
