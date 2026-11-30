@@ -1,0 +1,136 @@
+const DOCUMENT_LIMIT = 8 * 1024 * 1024;
+const ZIP_LIMIT = 2 * DOCUMENT_LIMIT;
+const UUID = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i;
+const CFDI_NS = 'http://www.sat.gob.mx/cfd/4';
+const TIMBRE_NS = 'http://www.sat.gob.mx/TimbreFiscalDigital';
+const decoder = new TextDecoder();
+
+async function inflate(bytes, method, size) {
+  if (method === 0 && bytes.length === size) return bytes;
+  if (method !== 8) throw Error('El ZIP usa una compresión que Cobros no admite.');
+  const output = new Uint8Array(size);
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  let offset = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (offset + value.length > size) throw Error('El archivo extraído supera el tamaño indicado en el ZIP.');
+      output.set(value, offset);
+      offset += value.length;
+    }
+  } finally {
+    await reader.cancel();
+  }
+  if (offset !== size) throw Error('El ZIP está incompleto.');
+  return output;
+}
+
+async function fromZip(file) {
+  if (file.size < 22 || file.size > ZIP_LIMIT) throw Error('El tamaño del ZIP está fuera del límite de 16 MB.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  const u16 = offset => view.getUint16(offset, true);
+  const u32 = offset => view.getUint32(offset, true);
+  let end = bytes.length - 22;
+  const min = Math.max(0, end - 65535);
+  while (end >= min && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== bytes.length)) end--;
+  if (end < min || u16(end + 4) || u16(end + 6) || u16(end + 8) !== 2 || u16(end + 10) !== 2) {
+    throw Error('El ZIP debe contener únicamente un XML y un PDF.');
+  }
+  let offset = u32(end + 16);
+  const centralStart = offset;
+  if (offset + u32(end + 12) !== end) throw Error('El índice del ZIP no es válido.');
+  const files = [];
+  for (let i = 0; i < 2; i++) {
+    if (offset + 46 > end || u32(offset) !== 0x02014b50 || u16(offset + 8) & 1) {
+      throw Error('El ZIP está dañado o protegido con contraseña.');
+    }
+    const nameLength = u16(offset + 28);
+    const next = offset + 46 + nameLength + u16(offset + 30) + u16(offset + 32);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    const compressedSize = u32(offset + 20);
+    const size = u32(offset + 24);
+    const local = u32(offset + 42);
+    const method = u16(offset + 10);
+    if (next > end || !/^[^/\\]+\.(xml|pdf)$/i.test(name) || size > DOCUMENT_LIMIT || !size
+        || local + 30 > centralStart || u32(local) !== 0x04034b50 || u16(local + 8) !== method) {
+      throw Error('El ZIP contiene un archivo no admitido o dañado.');
+    }
+    const start = local + 30 + u16(local + 26) + u16(local + 28);
+    if (start + compressedSize > centralStart) throw Error('El contenido del ZIP está incompleto.');
+    files.push({ name, bytes: await inflate(bytes.subarray(start, start + compressedSize), method, size) });
+    offset = next;
+  }
+  if (offset !== end) throw Error('El índice del ZIP contiene datos inesperados.');
+  return files;
+}
+
+export function amountInCents(value) {
+  const parts = /^(\d{1,12})(?:\.(\d{1,6}))?$/.exec(String(value ?? ''));
+  if (!parts || /[1-9]/.test((parts[2] || '').slice(2))) return null;
+  return Number(parts[1]) * 100 + Number((parts[2] || '').padEnd(2, '0').slice(0, 2));
+}
+
+export async function readAttachments(selected) {
+  const files = [...selected];
+  let entries;
+  if (files.length === 1 && /\.zip$/i.test(files[0].name)) {
+    entries = await fromZip(files[0]);
+  } else {
+    if (files.length !== 2 || files.some(file => !file.size || file.size > DOCUMENT_LIMIT)) {
+      throw Error('Selecciona un ZIP o un XML y un PDF de hasta 8 MB cada uno.');
+    }
+    entries = await Promise.all(files.map(async file => ({
+      name: file.name, bytes: new Uint8Array(await file.arrayBuffer())
+    })));
+  }
+  const xml = entries.find(file => /\.xml$/i.test(file.name));
+  const pdf = entries.find(file => /\.pdf$/i.test(file.name));
+  if (!xml || !pdf || decoder.decode(pdf.bytes.subarray(0, 5)) !== '%PDF-') {
+    throw Error('Se requiere un XML y un PDF válido.');
+  }
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(xml.bytes);
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(text)) throw Error('El XML contiene una declaración no admitida.');
+  const document = new DOMParser().parseFromString(text, 'application/xml');
+  const root = document.documentElement;
+  const receptors = root.getElementsByTagNameNS(CFDI_NS, 'Receptor');
+  const stamps = root.getElementsByTagNameNS(TIMBRE_NS, 'TimbreFiscalDigital');
+  const uuid = stamps[0]?.getAttribute('UUID')?.toUpperCase();
+  const rfc = receptors[0]?.getAttribute('Rfc')?.toUpperCase();
+  const total = amountInCents(root.getAttribute('Total'));
+  if (root.namespaceURI !== CFDI_NS || root.localName !== 'Comprobante' || root.getAttribute('Version') !== '4.0'
+      || root.getAttribute('TipoDeComprobante') !== 'I' || root.getAttribute('Moneda') !== 'MXN'
+      || receptors.length !== 1 || stamps.length !== 1 || !UUID.test(uuid || '') || !rfc || !(total > 0)) {
+    throw Error('El XML debe ser un CFDI 4.0 de ingreso en MXN con timbre fiscal.');
+  }
+  const pdfStem = pdf.name.replace(/\.pdf$/i, '');
+  if (UUID.test(pdfStem) && pdfStem.toUpperCase() !== uuid) {
+    throw Error('El folio en el nombre del PDF no coincide con el XML.');
+  }
+  return { uuid, rfc, total, xml: xml.bytes, pdf: pdf.bytes };
+}
+
+function base64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+
+export function attachmentMessage(to, files) {
+  if (!/^[A-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(to)) {
+    throw Error('El correo de entrega guardado no es válido.');
+  }
+  const boundary = 'cobros-' + crypto.randomUUID();
+  const parts = ['To: ' + to, 'Subject: CFDI ' + files.uuid, 'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
+    '--' + boundary, 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '',
+    base64(new TextEncoder().encode('Buen día. Adjunto el XML y el PDF de la factura. Saludos.'))];
+  for (const [extension, mime] of [['xml', 'application/xml'], ['pdf', 'application/pdf']]) {
+    parts.push('--' + boundary, 'Content-Type: ' + mime,
+      `Content-Disposition: attachment; filename="${files.uuid}.${extension}"`,
+      'Content-Transfer-Encoding: base64', '', base64(files[extension]).match(/.{1,76}/g).join('\r\n'));
+  }
+  parts.push('--' + boundary + '--', '');
+  return base64(new TextEncoder().encode(parts.join('\r\n'))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}

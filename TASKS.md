@@ -30,3 +30,5 @@ Verify profile recall on a separate device before enabling general intake.
 Recheck pilot sign-in on mobile with slow connectivity after publishing updates.
 
 Confirm the controller’s public details and finalize the notice before enabling patient intake.
+
+Validate the Gmail delivery flow with a test recipient before sending a production CFDI.

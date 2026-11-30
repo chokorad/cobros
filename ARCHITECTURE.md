@@ -31,3 +31,5 @@ The profile opt-in remains an unchecked native checkbox in the Google section.
 The pilot warms the Firebase client and reports separate Google sign-in and fiscal profile lookup stages.
 
 The normal portal URL enables cloud submissions only when the public privacy notice has a controller name, address and contact email.
+
+The private invoice dialog parses ZIP or individual attachments in the browser. Google reauthentication grants the Gmail send scope and keeps its access token in memory. A Firestore transaction reserves delivery, then records the Gmail message ID and UUID after acceptance. Firestore stores delivery metadata only.
