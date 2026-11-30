@@ -6,7 +6,7 @@ import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, bro
   GoogleAuthProvider, signInWithPopup, signInWithRedirect, reauthenticateWithPopup, onAuthStateChanged, signOut }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, writeBatch, runTransaction }
+  collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, writeBatch, runTransaction, deleteField }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js';
 import { getAI, getGenerativeModel, GoogleAIBackend } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-ai.js';
@@ -499,8 +499,8 @@ function renderTotal() {
 
 const botonLlamar = (tel, nombre) => `<a class="llamar" href="tel:${esc(tel)}" title="Llamar a ${esc(nombre)}">📞</a>`;
 
-const ESTADOS_FACTURA = { solicitada: 'Solicitada', emitida: 'Emitida', enviada: 'Enviada' };
-const ICONOS_FACTURA = { solicitada: '📄', emitida: '🧾', enviada: '✓' };
+const ESTADOS_FACTURA = { solicitada: 'Solicitada', emitida: 'Emitida', enviada: 'Enviada', cancelada: 'Cancelada' };
+const ICONOS_FACTURA = { solicitada: '📄', emitida: '🧾', enviada: '✓', cancelada: '–' };
 
 function botonFactura(e) {
   const f = facturas.get(e.facturaId);
@@ -812,7 +812,8 @@ window.addEventListener('storage', (event) => {
 
 function renderFacturas() {
   const orden = { solicitada: 0, emitida: 1, enviada: 2 };
-  const lista = [...facturas.values()].sort((a, b) =>
+  const canceladas = [...facturas.values()].filter(f => f.estado === 'cancelada');
+  const lista = [...facturas.values()].filter(f => f.estado !== 'cancelada').sort((a, b) =>
     orden[a.estado] - orden[b.estado] || (b.solicitadaFecha || '').localeCompare(a.solicitadaFecha || ''));
   const disponibles = new Set(estudios.filter(e => !e.facturaId
     && ['cobrado', 'pendiente'].includes(e.estatus)).map(e => e.hospitalId));
@@ -863,7 +864,11 @@ function renderFacturas() {
       <button type="button" class="sec" data-act="factura-solicitud" data-id="${esc(id)}">Revisar solicitud</button>
     </header></article>`).join('');
   const aviso = errorSolicitudes ? '<p class="vacio">No se pudo cargar la bandeja de solicitudes.</p>' : '';
-  $('#panel').innerHTML = aviso + bandeja + prueba + accesos + historial;
+  const archivoCanceladas = canceladas.length ? `<details><summary>Solicitudes canceladas (${canceladas.length})</summary>
+    ${canceladas.sort((a, b) => (b.canceladaFecha || '').localeCompare(a.canceladaFecha || ''))
+      .map(f => `<article class="grupo"><h3>${esc(f.receptor)}</h3><small>Cancelada ${esc(fechaBonita(f.canceladaFecha) || '')}</small></article>`).join('')}
+    </details>` : '';
+  $('#panel').innerHTML = aviso + bandeja + prueba + accesos + historial + archivoCanceladas;
 }
 
 function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true, solicitud = null) {
@@ -905,6 +910,7 @@ function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true,
   $('#factura-isr').value = f?.calculoExento?.tasa ?? datosReceptor?.tasaRetencion ?? '';
   actualizarCalculoFactura();
   $('#factura-estado').value = f?.estado || 'solicitada';
+  $('#factura-anular-solicitud').hidden = !puedeCancelarSolicitud(f);
   $('#factura-folio').value = f?.folio || '';
   $('#factura-fechas').textContent = f ? [
     f.solicitadaFecha && 'Solicitud ' + fechaBonita(f.solicitadaFecha),
@@ -919,6 +925,41 @@ function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true,
   renderTotalFactura();
   dlgFactura.showModal();
 }
+
+function puedeCancelarSolicitud(f) {
+  return f?.estado === 'solicitada' && !f.folio?.trim() && !f.emitidaFecha && !f.entregaCorreo;
+}
+
+$('#factura-anular-solicitud').onclick = async () => {
+  const { f, uid: propietario } = edicionFactura;
+  if (!uid || uid !== propietario || !puedeCancelarSolicitud(f) || $('#factura-folio').value.trim()) return;
+  if (!confirm('¿Cancelar esta solicitud en Cobros? Sus estudios quedarán disponibles para otra factura. Úsalo solo si no timbraste el CFDI en el SAT.')) return;
+  const controls = ['#factura-anular-solicitud', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-adjuntos', '#factura-enviar']
+    .map(selector => [$(selector), $(selector).disabled]);
+  for (const [control] of controls) control.disabled = true;
+  try {
+    const ref = doc(col('facturas'), f.id);
+    await runTransaction(db, async tx => {
+      const actual = (await tx.get(ref)).data();
+      if (!puedeCancelarSolicitud(actual) || actual.revision !== f.revision) {
+        throw Error('La solicitud cambió o ya tiene una factura emitida. Vuelve a abrirla.');
+      }
+      const refs = [...new Set(actual.estudioIds || [])].map(id => doc(col('estudios'), id));
+      const snapshots = await Promise.all(refs.map(study => tx.get(study)));
+      for (const snapshot of snapshots) {
+        if (snapshot.exists() && snapshot.get('facturaId') === f.id) {
+          tx.update(snapshot.ref, { facturaId: deleteField() });
+        }
+      }
+      tx.update(ref, { estado: 'cancelada', canceladaFecha: hoyISO(), revision: (actual.revision || 0) + 1 });
+    });
+    dlgFactura.close();
+  } catch (error) {
+    err(error);
+  } finally {
+    for (const [control, disabled] of controls) control.disabled = disabled;
+  }
+};
 
 function idsFactura() {
   return [...formFactura.querySelectorAll('[name="estudioFactura"]:checked')].map(i => i.value);
@@ -1052,7 +1093,7 @@ $('#factura-liberar-envio').onclick = async () => {
     const ref = doc(col('facturas'), f.id);
     await runTransaction(db, async tx => {
       const actual = (await tx.get(ref)).data();
-      if (!actual || actual.estado === 'enviada' || actual.entregaCorreo?.mensajeId
+      if (!actual || ['enviada', 'cancelada'].includes(actual.estado) || actual.entregaCorreo?.mensajeId
           || actual.entregaCorreo?.intento !== f.entregaCorreo.intento) {
         throw Error('La ficha cambió. Vuelve a abrirla para revisar el estado.');
       }
@@ -1093,7 +1134,7 @@ $('#factura-enviar').onclick = async () => {
   if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?' + detalleCopia + detalleNombres)) return;
   const ref = doc(col('facturas'), f.id);
   const reservation = { intento: crypto.randomUUID(), destino: f.correoEntrega, uuid: files.uuid, ...(copia ? { copia } : {}) };
-  const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-copia-correo'];
+  const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-copia-correo', '#factura-anular-solicitud'];
   for (const selector of selectors) $(selector).disabled = true;
   const status = $('#factura-entrega-aviso');
   let reserved = false;
@@ -1233,7 +1274,7 @@ formFactura.onsubmit = async event => {
   try {
     await runTransaction(db, async tx => {
       const actual = f ? (await tx.get(ref)).data() : null;
-      if (f && (!actual || actual.revision !== f.revision)) {
+      if (f && (!actual || actual.estado === 'cancelada' || actual.revision !== f.revision)) {
         throw Error('La factura cambió en otro dispositivo. Ciérrala y vuelve a abrirla.');
       }
       if (actual?.entregaCorreo && (estado !== 'enviada'
