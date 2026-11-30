@@ -37,3 +37,5 @@ The patient portal shows a short privacy notice and an expandable full notice be
 From a saved invoice, attach the SAT ZIP or an individual XML and PDF, confirm the saved delivery address, and send through Gmail. Cobros checks the XML UUID, recipient RFC, and total before sending. The sender can keep a blind copy at the account signed in to Cobros.
 
 An unissued invoice request can be cancelled from its detail. Its linked studies become available for another invoice, and the request moves to the collapsed cancellation history.
+
+Unlinked requests received from the public portal can be cancelled from the review dialog. A private owner-only marker archives the request and prevents a concurrent link to an invoice.
