@@ -39,3 +39,5 @@ From a saved invoice, attach the SAT ZIP or an individual XML and PDF, confirm t
 An unissued invoice request can be cancelled from its detail. Its linked studies become available for another invoice, and the request moves to the collapsed cancellation history.
 
 Unlinked requests received from the public portal can be cancelled from the review dialog. A private owner-only marker archives the request and prevents a concurrent link to an invoice.
+
+Sent invoices appear in a separate, collapsed section under Facturas. Requested and issued invoices remain in the active list.
