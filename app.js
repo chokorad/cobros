@@ -821,9 +821,12 @@ window.addEventListener('storage', (event) => {
 });
 
 function renderFacturas() {
-  const orden = { solicitada: 0, emitida: 1, enviada: 2 };
+  const orden = { solicitada: 0, emitida: 1 };
+  const enviadasAbiertas = $('#facturas-enviadas')?.open;
   const canceladas = [...facturas.values()].filter(f => f.estado === 'cancelada').concat([...solicitudesCanceladas.values()]);
-  const lista = [...facturas.values()].filter(f => f.estado !== 'cancelada').sort((a, b) =>
+  const enviadas = [...facturas.values()].filter(f => f.estado === 'enviada')
+    .sort((a, b) => (b.enviadaFecha || b.solicitadaFecha || '').localeCompare(a.enviadaFecha || a.solicitadaFecha || ''));
+  const lista = [...facturas.values()].filter(f => f.estado === 'solicitada' || f.estado === 'emitida').sort((a, b) =>
     orden[a.estado] - orden[b.estado] || (b.solicitadaFecha || '').localeCompare(a.solicitadaFecha || ''));
   const disponibles = new Set(estudios.filter(e => !e.facturaId
     && ['cobrado', 'pendiente'].includes(e.estatus)).map(e => e.hospitalId));
@@ -832,13 +835,18 @@ function renderFacturas() {
   const accesos = opciones.length ? `<article class="grupo"><h3>Nueva factura de hospital</h3>
     <div class="botones">${opciones.map(h => `<button type="button" class="sec"
       data-act="factura-perfil-hospital" data-h="${esc(h.id)}">${esc(h.nombre)}</button>`).join('')}</div></article>` : '';
-  const historial = lista.length ? lista.map(f => {
+  const tarjetaFactura = f => {
     const incluidos = f.estudioIds.map(id => estudios.find(e => e.id === id)).filter(Boolean);
     return `<article class="grupo"><header><div><h3>${ICONOS_FACTURA[f.estado]} ${ESTADOS_FACTURA[f.estado]} · ${esc(f.receptor)}</h3>
       <small>Solicitó ${esc(f.solicitante)}${f.folio ? ' · Folio ' + esc(f.folio) : ''}</small></div>
       <button class="sec" data-act="factura-editar" data-id="${esc(f.id)}">Ver factura</button></header>
       ${incluidos.map(e => itemHTML(e, 'factura')).join('')}</article>`;
-  }).join('') : '<p class="vacio">Aún no hay solicitudes de factura.</p>';
+  };
+  const pendientes = lista.map(tarjetaFactura).join('');
+  const archivoEnviadas = enviadas.length
+    ? `<details id="facturas-enviadas"${enviadasAbiertas ? ' open' : ''}><summary>Facturas enviadas (${enviadas.length})</summary>
+      ${enviadas.map(tarjetaFactura).join('')}
+    </details>` : '';
   let folioPrueba;
   let montoPrueba = '';
   let pagoPrueba = '';
@@ -878,7 +886,8 @@ function renderFacturas() {
     ${canceladas.sort((a, b) => (b.canceladaFecha || '').localeCompare(a.canceladaFecha || ''))
       .map(f => `<article class="grupo"><h3>${esc(f.receptor)}</h3><small>Cancelada ${esc(fechaBonita(f.canceladaFecha) || '')}</small></article>`).join('')}
     </details>` : '';
-  $('#panel').innerHTML = aviso + bandeja + prueba + accesos + historial + archivoCanceladas;
+  const vacio = bandeja || prueba || pendientes || aviso ? '' : '<p class="vacio">No hay facturas pendientes.</p>';
+  $('#panel').innerHTML = aviso + bandeja + prueba + accesos + pendientes + vacio + archivoEnviadas + archivoCanceladas;
 }
 
 function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true, solicitud = null) {
