@@ -1,12 +1,12 @@
 import { nubeActiva } from './factura/envio.js?v=20';
-import { amountInCents, attachmentMessage, describesNamedStudies, readAttachments } from './cfdi-entrega.js?v=23';
+import { amountInCents, archiveAttachments, attachmentMessage, describesNamedStudies, pickArchiveFolder, readAttachments } from './cfdi-entrega.js?v=27';
 import { firebaseConfig, MODELO, CORREOS_PERMITIDOS, LADA_DEFAULT, RECAPTCHA_KEY } from './config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserPopupRedirectResolver,
   GoogleAuthProvider, signInWithPopup, signInWithRedirect, reauthenticateWithPopup, onAuthStateChanged, signOut }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, writeBatch, runTransaction, deleteField }
+  collection, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, writeBatch, runTransaction, deleteField }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js';
 import { getAI, getGenerativeModel, GoogleAIBackend } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-ai.js';
@@ -835,10 +835,18 @@ function renderFacturas() {
   const accesos = opciones.length ? `<article class="grupo"><h3>Nueva factura de hospital</h3>
     <div class="botones">${opciones.map(h => `<button type="button" class="sec"
       data-act="factura-perfil-hospital" data-h="${esc(h.id)}">${esc(h.nombre)}</button>`).join('')}</div></article>` : '';
+  const fechaCompleta = iso => /^\d{4}-\d{2}-\d{2}$/.test(iso || '')
+    ? new Date(iso + 'T12:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Sin registrar';
   const tarjetaFactura = f => {
+    const link = (id, label) => /^[\w-]+$/.test(id || '')
+      ? `<a href="https://drive.google.com/file/d/${id}/view" target="_blank" rel="noopener noreferrer">${label}</a>` : '';
+    const enlaces = [link(f.archivoDrive?.pdfId, 'Abrir PDF en Drive'), link(f.archivoDrive?.xmlId, 'XML')].filter(Boolean).join(' · ');
+    const fechas = f.estado !== 'solicitada' || f.fechaPagoReal || f.archivoDrive
+      ? `<p><strong>${f.emitidaFechaCfdi ? 'Emisión CFDI' : 'Emisión registrada'}</strong> ${fechaCompleta(f.emitidaFechaCfdi || f.emitidaFecha)}
+           · <strong>Pago real</strong> ${fechaCompleta(f.fechaPagoReal)}</p>` : '';
     const incluidos = f.estudioIds.map(id => estudios.find(e => e.id === id)).filter(Boolean);
     return `<article class="grupo"><header><div><h3>${ICONOS_FACTURA[f.estado]} ${ESTADOS_FACTURA[f.estado]} · ${esc(f.receptor)}</h3>
-      <small>Solicitó ${esc(f.solicitante)}${f.folio ? ' · Folio ' + esc(f.folio) : ''}</small></div>
+      <small>Solicitó ${esc(f.solicitante)}${f.folio ? ' · Folio ' + esc(f.folio) : ''}</small>${fechas}${enlaces ? '<p>' + enlaces + '</p>' : ''}</div>
       <button class="sec" data-act="factura-editar" data-id="${esc(f.id)}">Ver factura</button></header>
       ${incluidos.map(e => itemHTML(e, 'factura')).join('')}</article>`;
   };
@@ -931,6 +939,7 @@ function abrirFactura(f, candidatos = [], hospitalId, preseleccion = () => true,
   $('#factura-estado').value = f?.estado || 'solicitada';
   $('#factura-anular-solicitud').hidden = !solicitud && !puedeCancelarSolicitud(f);
   $('#factura-folio').value = f?.folio || '';
+  $('#factura-fecha-pago').value = f?.fechaPagoReal || '';
   $('#factura-fechas').textContent = f ? [
     f.solicitadaFecha && 'Solicitud ' + fechaBonita(f.solicitadaFecha),
     f.emitidaFecha && 'Emisión ' + fechaBonita(f.emitidaFecha),
@@ -1071,7 +1080,9 @@ function resetEntregaFactura(f) {
   $('#factura-entrega').hidden = !f;
   $('#factura-adjuntos').value = '';
   $('#factura-copia-correo').checked = true;
-  $('#factura-adjuntos').disabled = !f?.correoEntrega || f.estado === 'enviada' || !!f.entregaCorreo;
+  const archivar = f?.estado === 'enviada' && f.folio && !f.archivoDrive?.pdfId;
+  $('#factura-adjuntos').disabled = !archivar && (!f?.correoEntrega || f.estado === 'enviada' || !!f.entregaCorreo);
+  $('#factura-enviar').textContent = archivar ? 'Guardar PDF y XML en Drive' : 'Enviar XML y PDF';
   $('#factura-enviar').disabled = true;
   $('#factura-liberar-envio').hidden = !f?.entregaCorreo || f.estado === 'enviada';
   $('#factura-entrega-destino').textContent = f?.correoEntrega ? 'Destino: ' + f.correoEntrega : '';
@@ -1107,7 +1118,7 @@ $('#factura-adjuntos').onchange = async event => {
     if (edicionFactura !== current || adjuntosEntrega !== version) return;
     adjuntosEntrega = files;
     $('#factura-enviar').disabled = false;
-    $('#factura-entrega-aviso').textContent = 'Archivos listos. Pulsa Enviar XML y PDF para mandarlos. Folio: ' + files.uuid;
+    $('#factura-entrega-aviso').textContent = 'Archivos listos. Folio: ' + files.uuid;
   } catch (error) {
     if (edicionFactura === current && adjuntosEntrega === version) {
       $('#factura-entrega-aviso').textContent = error.message;
@@ -1144,12 +1155,45 @@ $('#factura-liberar-envio').onclick = async () => {
   }
 };
 
+const driveSettingsRef = () => doc(col('configuracion'), 'archivoFacturas');
+
+$('#configurar-drive-facturas').onclick = async event => {
+  const boton = event.currentTarget;
+  const user = auth.currentUser;
+  if (!user || user.uid !== uid) return;
+  const status = $('#drive-facturas-estado');
+  boton.disabled = true;
+  status.textContent = 'Abriendo el selector de Drive…';
+  try {
+    const token = await gmailAccess(user);
+    const folder = await pickArchiveFolder(token, firebaseConfig.apiKey, firebaseConfig.messagingSenderId);
+    if (!folder) { status.textContent = ''; return; }
+    if (!/^[\w-]+$/.test(folder.id) || user.uid !== uid) throw Error('La carpeta seleccionada no es válida.');
+    const check = await fetch('https://www.googleapis.com/drive/v3/files/' + folder.id
+      + '?fields=id,name,mimeType,capabilities(canAddChildren)&supportsAllDrives=true',
+      { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(20000) });
+    if (!check.ok) throw Error('Drive no concedió acceso a la carpeta seleccionada.');
+    const data = await check.json();
+    if (data.mimeType !== 'application/vnd.google-apps.folder' || !data.capabilities?.canAddChildren) {
+      throw Error('Selecciona una carpeta de Drive donde puedas agregar archivos.');
+    }
+    if (user.uid !== uid) throw Error('La sesión de Cobros cambió.');
+    await setDoc(driveSettingsRef(), { id: data.id, nombre: data.name });
+    status.textContent = 'Carpeta guardada: ' + data.name;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+};
+
 function gmailAccess(user) {
   if (correoAutorizado?.uid === user.uid && correoAutorizado.until > Date.now()) {
     return Promise.resolve(correoAutorizado.token);
   }
   const provider = new GoogleAuthProvider();
   provider.addScope('https://www.googleapis.com/auth/gmail.send');
+  provider.addScope('https://www.googleapis.com/auth/drive.file');
   provider.setCustomParameters({ login_hint: user.email });
   return reauthenticateWithPopup(user, provider).then(result => {
     const token = GoogleAuthProvider.credentialFromResult(result)?.accessToken;
@@ -1164,25 +1208,35 @@ $('#factura-enviar').onclick = async () => {
   const user = auth.currentUser;
   const files = adjuntosEntrega;
   if (!files?.uuid || !f || user?.uid !== propietario || uid !== propietario) return;
-  const copia = $('#factura-copia-correo').checked ? user.email : '';
+  const archivar = f.estado === 'enviada';
+  const copia = !archivar && $('#factura-copia-correo').checked ? user.email : '';
   const detalleCopia = copia ? '\nCopia oculta: ' + copia : '';
   const detalleNombres = describesNamedStudies(f, files) ? '\nEl correo incluirá los nombres de los pacientes vinculados.' : '';
-  if (!confirm('¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?' + detalleCopia + detalleNombres)) return;
+  if (!confirm(archivar ? '¿Guardar el PDF y el XML en la carpeta de facturas de Drive?' :
+    '¿Enviar el XML y el PDF de esta factura a ' + f.correoEntrega + '?' + detalleCopia + detalleNombres)) return;
   const ref = doc(col('facturas'), f.id);
   const reservation = { intento: crypto.randomUUID(), destino: f.correoEntrega, uuid: files.uuid, ...(copia ? { copia } : {}) };
   const selectors = ['#factura-enviar', '#factura-adjuntos', '#factura-guardar', '#factura-cancelar', '#factura-guardar-perfil', '#factura-copia-correo', '#factura-anular-solicitud'];
   for (const selector of selectors) $(selector).disabled = true;
   const status = $('#factura-entrega-aviso');
   let reserved = false;
+  let gmailStarted = false;
   let retry = false;
   status.textContent = 'Autorizando el envío con Gmail…';
   try {
     const linked = (f.estudioIds || []).map(id => estudios.find(study => study.id === id)).filter(Boolean);
-    if (describesNamedStudies(f, files) && linked.length !== f.estudioIds.length) {
+    if (!archivar && describesNamedStudies(f, files) && linked.length !== f.estudioIds.length) {
       throw Error('Espera a que Cobros cargue todos los estudios vinculados antes de enviar.');
     }
-    const raw = attachmentMessage(user.email, f.correoEntrega, files, copia, f, linked);
+    const raw = archivar ? null : attachmentMessage(user.email, f.correoEntrega, files, copia, f, linked);
     const token = await gmailAccess(user);
+    const folder = (await getDoc(driveSettingsRef())).data();
+    if (!/^[\w-]+$/.test(folder?.id || '')) throw Error('Elige la carpeta de facturas en Ajustes antes de enviar.');
+    if (archivar) {
+      await archiveSentInvoice(ref, f, files, token, folder.id, reservation.intento);
+      status.textContent = 'El XML y el PDF quedaron guardados en Drive.';
+      return;
+    }
     await runTransaction(db, async tx => {
       const actual = (await tx.get(ref)).data();
       if (!actual || actual.revision !== f.revision || actual.estado === 'enviada' || actual.entregaCorreo) {
@@ -1192,6 +1246,15 @@ $('#factura-enviar').onclick = async () => {
       tx.update(ref, { entregaCorreo: { ...reservation, inicio: serverTimestamp() } });
     });
     reserved = true;
+    status.textContent = 'Guardando el XML y el PDF en Drive…';
+    const archivoDrive = await archiveAttachments(token, folder.id, files);
+    await runTransaction(db, async tx => {
+      if ((await tx.get(ref)).get('entregaCorreo.intento') !== reservation.intento) {
+        throw Error('El registro de envío cambió.');
+      }
+      tx.update(ref, { archivoDrive, emitidaFechaCfdi: files.fechaEmision });
+    });
+    gmailStarted = true;
     status.textContent = 'Enviando el XML y el PDF…';
     const result = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
       method: 'POST',
@@ -1220,13 +1283,23 @@ $('#factura-enviar').onclick = async () => {
       const hoy = hoyISO();
       tx.update(ref, {
         estado: 'enviada', folio: files.uuid, revision: (actual.revision || 0) + 1,
-        emitidaFecha: actual.emitidaFecha || hoy, enviadaFecha: hoy,
+        emitidaFecha: files.fechaEmision, enviadaFecha: hoy,
         entregaCorreo: { ...reservation, mensajeId, fecha: serverTimestamp() }
       });
     });
     status.textContent = 'Gmail aceptó el correo. La factura quedó marcada como enviada.';
     notifySendComplete(f, files.uuid);
   } catch (error) {
+    if (reserved && !gmailStarted) {
+      try {
+        await runTransaction(db, async tx => {
+          if ((await tx.get(ref)).get('entregaCorreo.intento') === reservation.intento) {
+            tx.update(ref, { entregaCorreo: null });
+          }
+        });
+        reserved = false;
+      } catch { /* The owner can resume after checking the reservation. */ }
+    }
     status.textContent = reserved ? 'El envío quedó sin confirmar. Revisa Enviados en Gmail antes de reenviar.'
       : error.code?.startsWith('auth/') ? 'No se completó la autorización de Gmail.' : error.message;
     retry = !reserved;
@@ -1235,6 +1308,37 @@ $('#factura-enviar').onclick = async () => {
     $('#factura-enviar').disabled = $('#factura-adjuntos').disabled = !retry;
   }
 };
+
+async function archiveSentInvoice(ref, invoice, files, token, folderId, attempt) {
+  await runTransaction(db, async tx => {
+    const actual = (await tx.get(ref)).data();
+    if (actual?.estado !== 'enviada' || actual.revision !== invoice.revision || actual.archivoDrive?.pdfId) {
+      throw Error('La ficha cambió. Vuelve a abrirla para revisar su archivo.');
+    }
+    validarEntrega(actual, files);
+    if (Date.now() - (actual.archivoDriveEnCurso?.inicio?.toMillis() ?? 0) < 180000) {
+      throw Error('Esta factura ya se está archivando. Vuelve a abrirla en unos minutos.');
+    }
+    tx.update(ref, { archivoDriveEnCurso: { attempt, inicio: serverTimestamp() } });
+  });
+  try {
+    const archivoDrive = await archiveAttachments(token, folderId, files);
+    await runTransaction(db, async tx => {
+      const actual = (await tx.get(ref)).data();
+      if (actual?.archivoDriveEnCurso?.attempt !== attempt || actual.revision !== invoice.revision) {
+        throw Error('La ficha cambió durante el archivo.');
+      }
+      tx.update(ref, { archivoDrive, emitidaFechaCfdi: files.fechaEmision, archivoDriveEnCurso: null });
+    });
+  } catch (error) {
+    await runTransaction(db, async tx => {
+      if ((await tx.get(ref)).get('archivoDriveEnCurso.attempt') === attempt) {
+        tx.update(ref, { archivoDriveEnCurso: null });
+      }
+    }).catch(() => {});
+    throw error;
+  }
+}
 
 function notifySendComplete(f, folio) {
   $('#factura-estado').value = 'enviada';
@@ -1290,6 +1394,7 @@ formFactura.onsubmit = async event => {
   const receptor = $('#factura-receptor').value.trim();
   const folio = $('#factura-folio').value.trim();
   const correoEntrega = $('#factura-correo').value.trim();
+  const fechaPagoReal = $('#factura-fecha-pago').value || null;
   if (!solicitante || !receptor || (!f && !ids.length)) {
     alert('Indica quién solicitó la factura, a quién va dirigida y qué estudios incluye.');
     return;
@@ -1330,7 +1435,7 @@ formFactura.onsubmit = async event => {
       }
       const hoy = hoyISO();
       const datos = {
-        estado, solicitante, receptor, folio, correoEntrega,
+        estado, solicitante, receptor, folio, correoEntrega, fechaPagoReal,
         ...(actual?.entregaCorreo && !actual.entregaCorreo.mensajeId ? {
           entregaCorreo: { ...actual.entregaCorreo, confirmadoManual: true, fecha: serverTimestamp() }
         } : {}),

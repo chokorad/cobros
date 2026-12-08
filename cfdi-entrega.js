@@ -112,7 +112,9 @@ export async function readAttachments(selected) {
   const ultrasonido = conceptos.length > 0 && conceptos.every(concepto =>
     /\bultrasonidos?\b/i.test(concepto.getAttribute('Descripcion') || '')
   );
-  return { uuid, rfc, total, ultrasonido, xml: xml.bytes, pdf: pdf.bytes };
+  const fechaEmision = (root.getAttribute('Fecha') || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaEmision)) throw Error('El XML no indica una fecha de emisión válida.');
+  return { uuid, rfc, total, ultrasonido, fechaEmision, xml: xml.bytes, pdf: pdf.bytes };
 }
 
 function base64(bytes) {
@@ -184,4 +186,71 @@ export function attachmentMessage(from, to, files, bcc, invoice, linkedStudies) 
   }
   parts.push('--' + boundary + '--', '');
   return base64(new TextEncoder().encode(parts.join('\r\n'))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+
+export async function archiveAttachments(token, folderId, files) {
+  if (!/^[\w-]+$/.test(folderId) || !UUID.test(files.uuid)) throw Error('Carpeta o folio inválido.');
+  const headers = { Authorization: 'Bearer ' + token };
+  const endpoint = 'https://www.googleapis.com/drive/v3/files';
+  const result = {};
+  for (const [ext, mimeType] of [['xml', 'application/xml'], ['pdf', 'application/pdf']]) {
+    const name = files.uuid + '.' + ext;
+    const query = new URLSearchParams({
+      q: "'" + folderId + "' in parents and trashed = false and name = '" + name + "'",
+      fields: 'files(id,mimeType,sha256Checksum)', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true'
+    });
+    const lookup = await fetch(endpoint + '?' + query, { headers, signal: AbortSignal.timeout(20000) });
+    if (!lookup.ok) throw Error('Drive no pudo abrir la carpeta configurada. Revisa el acceso en Ajustes.');
+    const matches = (await lookup.json()).files;
+    if (matches.length > 1) throw Error('Drive contiene archivos duplicados para este folio. Revisa la carpeta.');
+    if (matches.length === 1) {
+      if (matches[0].mimeType !== mimeType) throw Error('El archivo de Drive tiene un formato distinto al esperado.');
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', files[ext])),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      if (matches[0].sha256Checksum !== hash) throw Error('En Drive ya existe un archivo distinto con el mismo folio.');
+      result[ext] = matches[0].id;
+      continue;
+    }
+    const boundary = 'cobros-' + crypto.randomUUID();
+    const metadata = JSON.stringify({ name, mimeType, parents: [folderId] });
+    const body = new Blob([
+      '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + metadata,
+      '\r\n--' + boundary + '\r\nContent-Type: ' + mimeType + '\r\n\r\n', files[ext],
+      '\r\n--' + boundary + '--\r\n'
+    ]);
+    const upload = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'multipart/related; boundary=' + boundary },
+      body, signal: AbortSignal.timeout(45000)
+    });
+    if (!upload.ok) throw Error('Drive no pudo guardar el ' + ext.toUpperCase() + '.');
+    result[ext] = (await upload.json()).id;
+  }
+  return { pdfId: result.pdf, xmlId: result.xml };
+}
+
+export async function pickArchiveFolder(token, apiKey, appId) {
+  if (!globalThis.gapi) {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://apis.google.com/js/api.js';
+      script.onload = resolve;
+      script.onerror = () => reject(Error('No se pudo cargar el selector de Drive.'));
+      document.head.append(script);
+    });
+  }
+  await new Promise((resolve, reject) => gapi.load('picker', {
+    callback: resolve, onerror: () => reject(Error('No se pudo iniciar el selector de Drive.')),
+    timeout: 12000, ontimeout: () => reject(Error('El selector de Drive tardó demasiado.'))
+  }));
+  const p = google.picker;
+  return new Promise(resolve => {
+    const view = new p.DocsView(p.ViewId.FOLDERS).setIncludeFolders(true).setSelectFolderEnabled(true);
+    new p.PickerBuilder().addView(view).setOAuthToken(token).setDeveloperKey(apiKey)
+      .setAppId(appId).setOrigin(location.origin).setTitle('Selecciona la carpeta de facturas')
+      .setCallback(data => {
+        if (data.action === p.Action.PICKED) resolve(data.docs[0]);
+        if (data.action === p.Action.CANCEL) resolve(null);
+      }).build().setVisible(true);
+  });
 }

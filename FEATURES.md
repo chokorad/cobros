@@ -41,3 +41,5 @@ An unissued invoice request can be cancelled from its detail. Its linked studies
 Unlinked requests received from the public portal can be cancelled from the review dialog. A private owner-only marker archives the request and prevents a concurrent link to an invoice.
 
 Sent invoices appear in a separate, collapsed section under Facturas. Requested and issued invoices remain in the active list.
+
+Invoice cards show the CFDI issue date and the recorded payment date, and link to the archived PDF and XML. The owner assigns the archive folder in Settings.
