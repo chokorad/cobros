@@ -1155,6 +1155,7 @@ $('#factura-liberar-envio').onclick = async () => {
   }
 };
 
+const pickerBrowserKey = 'AIzaSyAWJ41aWraMe-AIQ1J1RkpOxI4nbWhJ1RQ';
 const driveSettingsRef = () => doc(col('configuracion'), 'archivoFacturas');
 
 $('#configurar-drive-facturas').onclick = async event => {
@@ -1166,7 +1167,7 @@ $('#configurar-drive-facturas').onclick = async event => {
   status.textContent = 'Abriendo el selector de Drive…';
   try {
     const token = await gmailAccess(user);
-    const folder = await pickArchiveFolder(token, firebaseConfig.apiKey, firebaseConfig.messagingSenderId);
+    const folder = await pickArchiveFolder(token, pickerBrowserKey, firebaseConfig.messagingSenderId);
     if (!folder) { status.textContent = ''; return; }
     if (!/^[\w-]+$/.test(folder.id) || user.uid !== uid) throw Error('La carpeta seleccionada no es válida.');
     const check = await fetch('https://www.googleapis.com/drive/v3/files/' + folder.id
