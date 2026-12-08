@@ -257,7 +257,9 @@
 </section>
 
 <section class="vista" id="v-ajustes" hidden>
-  <p><small>Cobros v26</small></p>
+  <button type="button" class="sec" id="configurar-drive-facturas">Elegir carpeta de facturas en Drive</button>
+  <p id="drive-facturas-estado" role="status"></p>
+  <p><small>Cobros v27</small></p>
   <div class="caja">
     <h2>Hospitales</h2>
     <div id="lista-hosp"></div>
@@ -420,6 +422,8 @@
         <input type="checkbox" id="factura-recordar" checked> Guardar estos datos como perfil del hospital
       </label>
     </fieldset>
+    <label for="factura-fecha-pago">Fecha de pago real</label>
+    <input id="factura-fecha-pago" type="date">
     <label for="factura-estado">Estado</label>
     <select id="factura-estado">
       <option value="solicitada">Solicitada</option>
@@ -453,6 +457,6 @@
     </div>
   </form>
 </dialog>
-<script type="module" src="app.js?v=26"></script>
+<script type="module" src="app.js?v=27"></script>
 </body>
 </html>

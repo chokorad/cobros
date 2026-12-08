@@ -31,3 +31,5 @@ When deploying sign-in UI changes, bump the versioned portal assets and verify t
 Set the confirmed public controller name, address and contact email in factura/portal.js, bump the script version, and verify the normal URL before sharing it.
 
 Enable the Gmail API in the Google Cloud project used by Firebase Authentication before testing invoice delivery. The Google OAuth consent screen must permit gmail.send for the invoice owner. Verify with a test recipient.
+
+Enable Google Drive API and Google Picker API in the Firebase OAuth project. The browser API key must permit Google Picker on the Cobros origin. Use the folder picker once to grant drive.file access to the destination folder.
