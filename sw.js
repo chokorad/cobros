@@ -1,5 +1,5 @@
-const CACHE = 'cobros-v28';
-const SHELL = ['./', 'index.html', 'app.js?v=28', 'cfdi-entrega.js?v=27', 'config.js', 'factura/envio.js?v=20', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'favicon-32.png'];
+const CACHE = 'cobros-v29';
+const SHELL = ['./', 'index.html', 'app.js?v=29', 'cfdi-entrega.js?v=27', 'config.js', 'factura/envio.js?v=20', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'favicon-32.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)));
