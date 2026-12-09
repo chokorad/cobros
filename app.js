@@ -94,6 +94,8 @@ onAuthStateChanged(auth, user => {
   desuscribir = [];
   solicitudes.clear();
   solicitudesCanceladas.clear();
+  mostrarCarpetaFacturas(null);
+  $('#drive-facturas-estado').textContent = '';
   errorSolicitudes = false;
   if (!user) {
     uid = null;
@@ -109,6 +111,11 @@ onAuthStateChanged(auth, user => {
   }
   uid = user.uid;
   document.body.dataset.auth = 'si';
+  desuscribir.push(onSnapshot(driveSettingsRef(), snapshot => {
+    if (uid === user.uid) mostrarCarpetaFacturas(snapshot.data());
+  }, () => {
+    if (uid === user.uid) $('#drive-facturas-estado').textContent = 'No se pudo consultar la carpeta guardada.';
+  }));
   desuscribir.push(
     onSnapshot(col('hospitales'), s => { hospitales.clear(); s.forEach(d => hospitales.set(d.id, { id: d.id, ...d.data() })); render(); }),
     onSnapshot(col('contactos'), s => { contactos.clear(); s.forEach(d => contactos.set(d.id, { id: d.id, ...d.data() })); render(); }),
@@ -1157,6 +1164,16 @@ $('#factura-liberar-envio').onclick = async () => {
 
 const pickerBrowserKey = 'AIzaSyAWJ41aWraMe-AIQ1J1RkpOxI4nbWhJ1RQ';
 const driveSettingsRef = () => doc(col('configuracion'), 'archivoFacturas');
+
+function mostrarCarpetaFacturas(folder) {
+  const link = $('#drive-facturas-enlace');
+  const linked = /^[\w-]+$/.test(folder?.id || '');
+  $('#configurar-drive-facturas').textContent = linked ? 'Cambiar carpeta de facturas en Drive' : 'Elegir carpeta de facturas en Drive';
+  $('#drive-facturas-vinculada').hidden = !linked;
+  link.textContent = linked ? folder.nombre || 'Abrir carpeta en Drive' : '';
+  if (linked) link.href = 'https://drive.google.com/drive/folders/' + folder.id;
+  else link.removeAttribute('href');
+}
 
 $('#configurar-drive-facturas').onclick = async event => {
   const boton = event.currentTarget;
